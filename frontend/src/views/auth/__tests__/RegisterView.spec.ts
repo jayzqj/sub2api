@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import RegisterView from '@/views/auth/RegisterView.vue'
+import type { PublicSettings } from '@/types'
 
 const {
   getPublicSettingsMock,
@@ -16,7 +17,7 @@ const {
   pushMock: vi.fn(),
   verifyActionMock: vi.fn(),
   appStoreMock: {
-    cachedPublicSettings: null as { promo_code_enabled?: boolean } | null,
+    cachedPublicSettings: null as Partial<PublicSettings> | null,
     showError: (...args: unknown[]) => showErrorMock(...args),
     showSuccess: vi.fn(),
     showWarning: vi.fn()
@@ -52,10 +53,12 @@ vi.mock('vue-i18n', () => ({
     }
   }),
   useI18n: () => ({
-    t: (key: string) =>
-      key === 'auth.emailDomainRegistrationLimit'
+    t: (key: string, params?: { amount?: number }) => {
+      if (key === 'auth.affiliateSignupReward') return `${key} ${params?.amount}`
+      return key === 'auth.emailDomainRegistrationLimit'
         ? '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
-        : key,
+        : key
+    },
     locale: { value: 'en' }
   })
 }))
@@ -217,22 +220,47 @@ describe('RegisterView', () => {
 
     expect(invitationField.get('input').attributes('id')).toBe('affiliate_code')
     expect(invitationField.text()).toContain('common.optional')
+    expect(invitationField.find('#affiliate-signup-reward').exists()).toBe(false)
     expect(
       invitationField.element.compareDocumentPosition(turnstile.element) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
   })
 
+  it('shows the configured per-person reward next to the optional code and refreshes it', async () => {
+    appStoreMock.cachedPublicSettings = { affiliate_enabled: true, affiliate_signup_reward: 30 }
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, affiliate_signup_reward: 2.75 })
+    const wrapper = mountRegister()
+    const hint = wrapper.get('#affiliate-signup-reward')
+    expect(hint.text()).toBe('auth.affiliateSignupReward 30')
+    expect(wrapper.get('#affiliate_code').attributes('aria-describedby')).toBe(hint.attributes('id'))
+    await flushPromises()
+    expect(hint.text()).toBe('auth.affiliateSignupReward 2.75')
+  })
+
+  it.each([
+    { affiliate_enabled: true, affiliate_signup_reward: 0 },
+    { affiliate_enabled: false, affiliate_signup_reward: 30 }
+  ])('hides inactive signup rewards for %o', async (settings) => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, ...settings })
+    const wrapper = mountRegister()
+    await flushPromises()
+    expect(wrapper.find('#affiliate-signup-reward').exists()).toBe(false)
+    expect(wrapper.find('#affiliate_code').exists()).toBe(settings.affiliate_enabled)
+  })
+
   it('uses the mandatory invitation field without duplicating the affiliate field', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
-      invitation_code_enabled: true
+      invitation_code_enabled: true,
+      affiliate_signup_reward: 30
     })
 
     const wrapper = mountRegister()
     await flushPromises()
 
     expect(wrapper.find('[data-testid="affiliate-invitation-field"]').exists()).toBe(false)
+    expect(wrapper.find('#affiliate-signup-reward').exists()).toBe(false)
     expect(wrapper.get('#invitation_code').exists()).toBe(true)
   })
 

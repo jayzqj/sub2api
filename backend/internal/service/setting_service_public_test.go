@@ -69,6 +69,32 @@ func TestSettingService_GetPublicSettings_ExposesRegistrationEmailSuffixWhitelis
 	require.Equal(t, []string{"@example.com", "@foo.bar", "*.edu.cn"}, settings.RegistrationEmailSuffixWhitelist)
 }
 
+func TestSettingService_PublicAffiliateSignupReward(t *testing.T) {
+	for _, tc := range []struct {
+		enabled string
+		reward  string
+		want    float64
+	}{
+		{"true", "2.75", 2.75},
+		{"true", "0", 0},
+		{"false", "2.75", 0},
+	} {
+		t.Run(tc.enabled+"/"+tc.reward, func(t *testing.T) {
+			svc := NewSettingService(&settingPublicRepoStub{values: map[string]string{
+				SettingKeyAffiliateEnabled:      tc.enabled,
+				SettingKeyAffiliateSignupReward: tc.reward,
+			}}, &config.Config{})
+			settings, err := svc.GetPublicSettings(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, settings.AffiliateSignupReward)
+
+			raw, err := svc.GetPublicSettingsForInjection(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, raw.(*PublicSettingsInjectionPayload).AffiliateSignupReward)
+		})
+	}
+}
+
 func TestSettingService_GetPublicSettings_ExposesTablePreferences(t *testing.T) {
 	repo := &settingPublicRepoStub{
 		values: map[string]string{
