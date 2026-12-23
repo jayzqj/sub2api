@@ -363,6 +363,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// 默认配置
 	updates[SettingKeyDefaultConcurrency] = strconv.Itoa(settings.DefaultConcurrency)
 	updates[SettingKeyDefaultBalance] = strconv.FormatFloat(settings.DefaultBalance, 'f', 8, 64)
+	if !validAffiliateSignupReward(settings.AffiliateSignupReward) {
+		return nil, infraerrors.BadRequest("INVALID_AFFILIATE_SIGNUP_REWARD", "Signup reward must be a non-negative USD amount below 1 trillion with at most two decimal places")
+	}
+	updates[SettingKeyAffiliateSignupReward] = strconv.FormatFloat(settings.AffiliateSignupReward, 'f', 2, 64)
 	settings.AffiliateRebateRate = clampAffiliateRebateRate(settings.AffiliateRebateRate)
 	updates[SettingKeyAffiliateRebateRate] = strconv.FormatFloat(settings.AffiliateRebateRate, 'f', 8, 64)
 	if settings.AffiliateRebateFreezeHours < 0 {

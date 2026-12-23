@@ -7490,6 +7490,24 @@
             </div>
 
             <div v-if="form.affiliate_enabled" class="space-y-6">
+              <div>
+                <label class="input-label" for="affiliate-signup-reward">
+                  {{ t('admin.settings.features.affiliate.signupReward') }}
+                </label>
+                <input
+                  id="affiliate-signup-reward"
+                  v-model.number="form.affiliate_signup_reward"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  class="input"
+                  aria-describedby="affiliate-signup-reward-hint"
+                />
+                <p id="affiliate-signup-reward-hint" class="mt-1 text-xs text-gray-400">
+                  {{ t('admin.settings.features.affiliate.signupRewardHint') }}
+                </p>
+              </div>
+
               <div class="flex items-center justify-between">
                 <div>
                   <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -9766,6 +9784,7 @@ const form = reactive<SettingsForm>({
   default_balance: 0,
   default_platform_quotas: normalizePlatformQuotasMap() as DefaultPlatformQuotasMap,
   account_scheduling_thresholds: normalizeAccountSchedulingThresholdsMap(),
+  affiliate_signup_reward: 0,
   affiliate_rebate_rate: 20,
   affiliate_rebate_freeze_hours: 0,
   affiliate_rebate_duration_days: 0,
@@ -11306,6 +11325,17 @@ const siteBillingModeHint = computed(() =>
 async function saveSettings() {
   saving.value = true;
   try {
+    const signupReward = Number(form.affiliate_signup_reward);
+    if (
+      !Number.isFinite(signupReward) ||
+      signupReward < 0 ||
+      signupReward >= 1e12 ||
+      Math.round(signupReward * 100) / 100 !== signupReward
+    ) {
+      appStore.showError(t("admin.settings.features.affiliate.signupRewardInvalid"));
+      return;
+    }
+
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -11484,6 +11514,7 @@ async function saveSettings() {
       login_agreement_updated_at: form.login_agreement_updated_at,
       login_agreement_documents: form.login_agreement_documents,
       default_balance: form.default_balance,
+      affiliate_signup_reward: signupReward,
       affiliate_rebate_rate: Math.min(
         100,
         Math.max(0, Number(form.affiliate_rebate_rate) || 0),

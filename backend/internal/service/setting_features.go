@@ -90,6 +90,27 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
+// 注册奖励按美分设置，金额须在余额列 DECIMAL(20,8) 的范围内。
+func validAffiliateSignupReward(amount float64) bool {
+	return amount >= 0 && amount < 1e12 && math.Round(amount*100)/100 == amount
+}
+
+func parseAffiliateSignupReward(raw string) float64 {
+	amount, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || !validAffiliateSignupReward(amount) {
+		return AffiliateSignupRewardDefault
+	}
+	return amount
+}
+
+func (s *SettingService) GetAffiliateSignupReward(ctx context.Context) float64 {
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateSignupReward)
+	if err != nil {
+		return AffiliateSignupRewardDefault
+	}
+	return parseAffiliateSignupReward(raw)
+}
+
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
 // deposits should participate in the affiliate rebate program.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {

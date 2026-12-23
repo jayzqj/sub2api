@@ -11,6 +11,93 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type signupAffiliateRepo struct {
+	AffiliateRepository
+	inviterID int64
+	rewards   []float64
+	bindErr   error
+}
+
+func (r *signupAffiliateRepo) EnsureUserAffiliate(_ context.Context, userID int64) (*AffiliateSummary, error) {
+	summary := &AffiliateSummary{UserID: userID}
+	if len(r.rewards) > 0 {
+		summary.InviterID = &r.inviterID
+	}
+	return summary, nil
+}
+
+func (r *signupAffiliateRepo) GetAffiliateByCode(_ context.Context, code string) (*AffiliateSummary, error) {
+	if code != "FRIEND" {
+		return nil, ErrAffiliateProfileNotFound
+	}
+	return &AffiliateSummary{UserID: r.inviterID}, nil
+}
+
+func (r *signupAffiliateRepo) BindInviter(_ context.Context, _, _ int64, reward float64) (bool, error) {
+	if r.bindErr != nil {
+		return false, r.bindErr
+	}
+	r.rewards = append(r.rewards, reward)
+	return true, nil
+}
+
+func TestFinalizeOAuthEmailAccount_PropagatesSignupRewardFailure(t *testing.T) {
+	auth := newAuthService(&userRepoStub{}, map[string]string{
+		SettingKeyAffiliateEnabled:      "true",
+		SettingKeyAffiliateSignupReward: "2.75",
+	}, nil, nil)
+	repo := &signupAffiliateRepo{inviterID: 7, bindErr: ErrUserNotFound}
+	cache := &authCacheInvalidatorStub{}
+	auth.affiliateService = NewAffiliateService(repo, auth.settingService, cache, nil)
+	user := &User{ID: 42, Balance: 3.5}
+	err := auth.FinalizeOAuthEmailAccount(context.Background(), user, "", "github", "FRIEND")
+	require.ErrorIs(t, err, ErrUserNotFound)
+	require.Equal(t, 3.5, user.Balance)
+	require.Empty(t, cache.userIDs)
+}
+
+func TestAffiliateSignupReward(t *testing.T) {
+	for _, tc := range []struct {
+		name, enabled, amount, code string
+		inviterID                   int64
+		rewards                     []float64
+	}{
+		{"reward", "true", "2.75", " friend ", 7, []float64{2.75}},
+		{"zero still binds", "true", "0", "FRIEND", 7, []float64{0}},
+		{"invalid setting", "true", "NaN", "FRIEND", 7, []float64{0}},
+		{"disabled", "false", "5", "FRIEND", 7, nil},
+		{"no code", "true", "5", "", 7, nil},
+		{"unknown", "true", "5", "MISSING", 7, nil},
+		{"self", "true", "5", "FRIEND", 42, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			auth := newAuthService(&userRepoStub{nextID: 42}, map[string]string{
+				SettingKeyRegistrationEnabled:   "true",
+				SettingKeyAffiliateEnabled:      tc.enabled,
+				SettingKeyAffiliateSignupReward: tc.amount,
+			}, nil, nil)
+			repo := &signupAffiliateRepo{inviterID: tc.inviterID}
+			cache := &authCacheInvalidatorStub{}
+			auth.affiliateService = NewAffiliateService(repo, auth.settingService, cache, nil)
+			_, user, err := auth.RegisterWithVerification(ctx, "new@test.com", "password", "", "", "", tc.code)
+			require.NoError(t, err)
+			require.Equal(t, tc.rewards, repo.rewards)
+			if len(tc.rewards) > 0 && tc.rewards[0] > 0 {
+				require.Equal(t, 3.5+tc.rewards[0], user.Balance)
+				require.ElementsMatch(t, []int64{tc.inviterID, user.ID}, cache.userIDs)
+				reward, err := auth.affiliateService.BindInviterByCode(ctx, user.ID, tc.code)
+				require.NoError(t, err)
+				require.Zero(t, reward)
+				require.Len(t, repo.rewards, 1)
+			} else {
+				require.Equal(t, 3.5, user.Balance)
+				require.Empty(t, cache.userIDs)
+			}
+		})
+	}
+}
+
 // TestResolveRebateRatePercent_PerUserOverride verifies that per-inviter
 // AffRebateRatePercent overrides the global rate, that NULL falls back to the
 // global rate, and that out-of-range exclusive rates are clamped silently.

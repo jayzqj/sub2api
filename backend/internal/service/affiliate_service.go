@@ -92,6 +92,7 @@ type AffiliateDetail struct {
 	AffQuota        float64 `json:"aff_quota"`
 	AffFrozenQuota  float64 `json:"aff_frozen_quota"`
 	AffHistoryQuota float64 `json:"aff_history_quota"`
+	SignupReward    float64 `json:"signup_reward"`
 	// EffectiveRebateRatePercent 是当前用户作为邀请人时实际生效的返利比例：
 	// 优先用户自己的专属比例（aff_rebate_rate_percent），否则回退到全局比例。
 	// 用于在用户的 /affiliate 页面直观展示「分享后能拿到多少」。
@@ -102,7 +103,7 @@ type AffiliateDetail struct {
 type AffiliateRepository interface {
 	EnsureUserAffiliate(ctx context.Context, userID int64) (*AffiliateSummary, error)
 	GetAffiliateByCode(ctx context.Context, code string) (*AffiliateSummary, error)
-	BindInviter(ctx context.Context, userID, inviterID int64) (bool, error)
+	BindInviter(ctx context.Context, userID, inviterID int64, signupReward float64) (bool, error)
 	AccrueQuota(ctx context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error)
 	GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error)
 	ThawFrozenQuota(ctx context.Context, userID int64) (float64, error)
@@ -277,6 +278,10 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 	if err != nil {
 		return nil, err
 	}
+	var signupReward float64
+	if s.IsEnabled(ctx) {
+		signupReward = s.settingService.GetAffiliateSignupReward(ctx)
+	}
 	return &AffiliateDetail{
 		UserID:                     summary.UserID,
 		AffCode:                    summary.AffCode,
@@ -285,54 +290,63 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		AffQuota:                   summary.AffQuota,
 		AffFrozenQuota:             summary.AffFrozenQuota,
 		AffHistoryQuota:            summary.AffHistoryQuota,
+		SignupReward:               signupReward,
 		EffectiveRebateRatePercent: s.resolveRebateRatePercent(ctx, summary),
 		Invitees:                   invitees,
 	}, nil
 }
 
-func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, rawCode string) error {
+// BindInviterByCode 返回本次绑定为每人发放的注册奖励。已绑定时不会补发。
+func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, rawCode string) (float64, error) {
 	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	if code == "" {
-		return nil
+		return 0, nil
 	}
 	if s == nil || s.repo == nil {
-		return infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
+		return 0, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
 	}
 	// 总开关关闭时，注册阶段静默忽略 aff 参数（不报错，避免阻断注册流程）
 	if !s.IsEnabled(ctx) {
-		return nil
+		return 0, nil
 	}
 	if !isValidAffiliateCodeFormat(code) {
-		return ErrAffiliateCodeInvalid
+		return 0, ErrAffiliateCodeInvalid
 	}
 
 	selfSummary, err := s.repo.EnsureUserAffiliate(ctx, userID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if selfSummary.InviterID != nil {
-		return nil
+		return 0, nil
 	}
 
 	inviterSummary, err := s.repo.GetAffiliateByCode(ctx, code)
 	if err != nil {
 		if errors.Is(err, ErrAffiliateProfileNotFound) {
-			return ErrAffiliateCodeInvalid
+			return 0, ErrAffiliateCodeInvalid
 		}
-		return err
+		return 0, err
 	}
 	if inviterSummary == nil || inviterSummary.UserID <= 0 || inviterSummary.UserID == userID {
-		return ErrAffiliateCodeInvalid
+		return 0, ErrAffiliateCodeInvalid
 	}
 
-	bound, err := s.repo.BindInviter(ctx, userID, inviterSummary.UserID)
+	reward := s.settingService.GetAffiliateSignupReward(ctx)
+	bound, err := s.repo.BindInviter(ctx, userID, inviterSummary.UserID, reward)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !bound {
-		return ErrAffiliateAlreadyBound
+		return 0, ErrAffiliateAlreadyBound
 	}
-	return nil
+	if reward > 0 {
+		AfterAccountCommit(ctx, func(committedCtx context.Context) {
+			s.invalidateAffiliateCaches(committedCtx, inviterSummary.UserID)
+			s.invalidateAffiliateCaches(committedCtx, userID)
+		})
+	}
+	return reward, nil
 }
 
 func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error) {

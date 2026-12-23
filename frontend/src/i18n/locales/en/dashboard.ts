@@ -725,6 +725,7 @@ export default {
   affiliate: {
     title: 'Affiliate Rebates',
     description: 'Invite new users and convert your rebate quota into account balance',
+    signupReward: 'Each time a new user signs up with your link or code, you both receive {amount} in account credit.',
     yourCode: 'Your Affiliate Code',
     inviteLink: 'Invite Link',
     copyCode: 'Copy Code',

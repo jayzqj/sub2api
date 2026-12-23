@@ -66,6 +66,27 @@ func TestUpdateSettingsSMTPFromAliasIsWritable(t *testing.T) {
 	require.Equal(t, "new@example.com", repo.values[service.SettingKeySMTPFrom])
 }
 
+func TestUpdateSettingsAffiliateSignupReward(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	key := service.SettingKeyAffiliateSignupReward
+	for _, tc := range []struct {
+		payload map[string]any
+		status  int
+		stored  string
+	}{
+		{map[string]any{key: 2.75}, http.StatusOK, "2.75"},
+		{map[string]any{"affiliate_enabled": true}, http.StatusOK, "2.75"},
+		{map[string]any{key: -1}, http.StatusBadRequest, "2.75"},
+		{map[string]any{key: 0.001}, http.StatusBadRequest, "2.75"},
+		{map[string]any{key: 1e12}, http.StatusBadRequest, "2.75"},
+		{map[string]any{key: 0}, http.StatusOK, "0.00"},
+	} {
+		rec := doUpdateSettings(t, h, tc.payload, nil)
+		require.Equal(t, tc.status, rec.Code, rec.Body.String())
+		require.Equal(t, tc.stored, repo.values[key])
+	}
+}
+
 func TestUpdateSettingsGrokDefaultBaseURLModeIsWritable(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
 		service.SettingKeyGrokDefaultBaseURLMode: service.GrokDefaultBaseURLModeCLI,

@@ -46,7 +46,11 @@
 
         <div class="card p-6">
           <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('affiliate.title') }}</h3>
-          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.description') }}</p>
+          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+            {{ detail.signup_reward > 0
+              ? t('affiliate.signupReward', { amount: formatCurrency(detail.signup_reward) })
+              : t('affiliate.description') }}
+          </p>
 
           <div class="mt-5 grid gap-4 md:grid-cols-2">
             <div class="space-y-2">

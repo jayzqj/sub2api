@@ -76,7 +76,10 @@ func (r *affiliateRepository) GetAffiliateByCode(ctx context.Context, code strin
 	return queryAffiliateByCode(ctx, client, code)
 }
 
-func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID int64) (bool, error) {
+func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID int64, signupReward float64) (bool, error) {
+	if userID == inviterID {
+		return false, service.ErrAffiliateCodeInvalid
+	}
 	var bound bool
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, userID); err != nil {
@@ -93,7 +96,10 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		if err != nil {
 			return fmt.Errorf("bind inviter: %w", err)
 		}
-		affected, _ := res.RowsAffected()
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check inviter binding: %w", err)
+		}
 		if affected == 0 {
 			bound = false
 			return nil
@@ -105,6 +111,12 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		); err != nil {
 			return fmt.Errorf("increment inviter aff_count: %w", err)
 		}
+		// 仅首次绑定能通过 inviter_id IS NULL。注册奖励直接入余额，单独记账。
+		if signupReward > 0 {
+			if err := creditAffiliateSignupReward(txCtx, txClient, userID, inviterID, signupReward); err != nil {
+				return err
+			}
+		}
 		bound = true
 		return nil
 	})
@@ -112,6 +124,31 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		return false, err
 	}
 	return bound, nil
+}
+
+func creditAffiliateSignupReward(ctx context.Context, client *dbent.Client, userID, inviterID int64, amount float64) error {
+	result, err := client.ExecContext(ctx, `
+WITH recipients AS (
+    SELECT id FROM users WHERE id IN ($1, $2) AND deleted_at IS NULL ORDER BY id FOR UPDATE
+), credited AS (
+    UPDATE users SET balance = balance + $3, updated_at = NOW()
+    WHERE id IN (SELECT id FROM recipients) AND (SELECT COUNT(*) FROM recipients) = 2
+    RETURNING id, balance
+)
+INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, balance_after)
+SELECT id, 'signup_reward', $3, CASE WHEN id = $1 THEN $2 ELSE $1 END, balance
+FROM credited`, userID, inviterID, amount)
+	if err != nil {
+		return fmt.Errorf("credit affiliate signup rewards: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check affiliate signup rewards: %w", err)
+	}
+	if count != 2 {
+		return service.ErrUserNotFound
+	}
+	return nil
 }
 
 func (r *affiliateRepository) AccrueQuota(ctx context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error) {

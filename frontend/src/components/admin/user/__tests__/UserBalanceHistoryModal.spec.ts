@@ -28,6 +28,18 @@ async function openDialog() {
   return wrapper
 }
 
+it('labels an affiliate signup credit as a balance reward', async () => {
+  mocks.getUserBalanceHistory.mockResolvedValueOnce({
+    items: [{ id: -1, type: 'affiliate_signup_reward', code: 'AFF-1', value: 2.75 }],
+    total: 1,
+    total_recharged: 0,
+  })
+  const wrapper = await openDialog()
+  await flushPromises()
+  expect(wrapper.text()).toContain('admin.settings.features.affiliate.signupRewardTitle')
+  expect(wrapper.text()).toContain('2.75')
+})
+
 describe('UserBalanceHistoryModal request ordering', () => {
   it('keeps the new user history when an old response finishes later', async () => {
     const old = deferred()

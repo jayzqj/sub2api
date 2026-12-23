@@ -37,7 +37,8 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: (key: string, params?: { amount: string }) =>
+        params?.amount ? `${key} ${params.amount}` : key,
     }),
   }
 })
@@ -45,20 +46,32 @@ vi.mock('vue-i18n', async (importOriginal) => {
 describe('AffiliateView', () => {
   const affiliateCode = 'affiliate-code-that-is-long-enough-to-overflow-a-mobile-viewport'
 
+  const detail = {
+    user_id: 1,
+    aff_code: affiliateCode,
+    inviter_id: null,
+    aff_count: 0,
+    aff_quota: 0,
+    aff_frozen_quota: 0,
+    aff_history_quota: 0,
+    signup_reward: 0,
+    effective_rebate_rate_percent: 10,
+    invitees: [],
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     copyToClipboard.mockResolvedValue(true)
-    getAffiliateDetail.mockResolvedValue({
-      user_id: 1,
-      aff_code: affiliateCode,
-      inviter_id: null,
-      aff_count: 0,
-      aff_quota: 0,
-      aff_frozen_quota: 0,
-      aff_history_quota: 0,
-      effective_rebate_rate_percent: 10,
-      invitees: [],
+    getAffiliateDetail.mockResolvedValue(detail)
+  })
+
+  it('shows the per-person signup credit next to the invitation link', async () => {
+    getAffiliateDetail.mockResolvedValueOnce({ ...detail, signup_reward: 2.75 })
+    const wrapper = mount(AffiliateView, {
+      global: { stubs: { AppLayout: { template: '<main><slot /></main>' }, Icon: true } },
     })
+    await flushPromises()
+    expect(wrapper.text()).toContain('affiliate.signupReward $2.75')
   })
 
   it('stacks long values and copy controls on mobile while retaining desktop rows', async () => {
@@ -74,6 +87,7 @@ describe('AffiliateView', () => {
     await flushPromises()
 
     const values = wrapper.findAll('code')
+    expect(wrapper.text()).not.toContain('affiliate.signupReward')
     expect(values).toHaveLength(2)
     for (const value of values) {
       expect(value.classes()).toEqual(expect.arrayContaining([

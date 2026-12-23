@@ -1287,22 +1287,27 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(payload).not.toHaveProperty("payment_visible_method_wxpay_enabled");
   });
 
-  it("submits the admin recharge affiliate rebate setting", async () => {
+  it("saves the per-person signup reward alongside the recharge settings", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
       affiliate_enabled: true,
+      affiliate_signup_reward: 1.25,
       affiliate_admin_recharge_enabled: true,
     });
 
     const wrapper = mountView();
 
     await flushPromises();
+    const reward = wrapper.get<HTMLInputElement>("#affiliate-signup-reward");
+    expect(reward.element.value).toBe("1.25");
+    await reward.setValue("2.75");
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 
     expect(updateSettings).toHaveBeenCalledTimes(1);
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
+        affiliate_signup_reward: 2.75,
         affiliate_admin_recharge_enabled: true,
       }),
     );

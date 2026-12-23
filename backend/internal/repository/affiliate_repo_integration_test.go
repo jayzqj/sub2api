@@ -103,6 +103,74 @@ LIMIT 1`, u.ID)
 	require.InDelta(t, 12.34, historyAfter, 1e-9)
 }
 
+func TestAffiliateRepository_BindInviter_ConcurrentSignupReward(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewAffiliateRepository(client, integrationDB)
+	inviter := mustCreateCommittedAffiliateWithdrawUser(t, "inviter", 0, 0, 0)
+	invitee := mustCreateCommittedAffiliateWithdrawUser(t, "invitee", 0, 0, 0)
+
+	const workers = 4
+	const reward = 2.75
+	var bound [workers]bool
+	var errs [workers]error
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			<-start
+			bound[i], errs[i] = repo.BindInviter(ctx, invitee.ID, inviter.ID, reward)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winners := 0
+	for i := range workers {
+		require.NoError(t, errs[i])
+		if bound[i] {
+			winners++
+		}
+	}
+	require.Equal(t, 1, winners)
+	require.Equal(t, 1, querySingleInt(t, ctx, client,
+		"SELECT aff_count FROM user_affiliates WHERE user_id = $1", inviter.ID))
+	for _, pair := range [][2]*service.User{{inviter, invitee}, {invitee, inviter}} {
+		recipient, peer := pair[0], pair[1]
+		require.InDelta(t, recipient.Balance+reward, querySingleFloat(t, ctx, client,
+			"SELECT balance FROM users WHERE id = $1", recipient.ID), 1e-9)
+		require.Equal(t, 1, querySingleInt(t, ctx, client, `
+SELECT COUNT(*) FROM user_affiliate_ledger
+WHERE user_id = $1 AND source_user_id = $2 AND action = 'signup_reward'
+  AND amount = $3 AND balance_after = $4`, recipient.ID, peer.ID, reward, recipient.Balance+reward))
+	}
+	accrued, err := repo.GetAccruedRebateFromInvitee(ctx, inviter.ID, invitee.ID)
+	require.NoError(t, err)
+	require.Zero(t, accrued)
+}
+
+func TestAffiliateRepository_BindInviter_RewardRollsBackWhenRecipientMissing(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewAffiliateRepository(client, integrationDB)
+	inviter := mustCreateCommittedAffiliateWithdrawUser(t, "deleted", 0, 0, 0)
+	invitee := mustCreateCommittedAffiliateWithdrawUser(t, "signup", 0, 0, 0)
+	_, err := client.ExecContext(ctx, "UPDATE users SET deleted_at = NOW() WHERE id = $1", inviter.ID)
+	require.NoError(t, err)
+
+	bound, err := repo.BindInviter(ctx, invitee.ID, inviter.ID, 5)
+	require.ErrorIs(t, err, service.ErrUserNotFound)
+	require.False(t, bound)
+	require.Equal(t, 0, querySingleInt(t, ctx, client,
+		"SELECT COUNT(inviter_id) FROM user_affiliates WHERE user_id = $1", invitee.ID))
+	require.Equal(t, 0, querySingleInt(t, ctx, client,
+		"SELECT aff_count FROM user_affiliates WHERE user_id = $1", inviter.ID))
+	require.InDelta(t, invitee.Balance, querySingleFloat(t, ctx, client,
+		"SELECT balance FROM users WHERE id = $1", invitee.ID), 1e-9)
+	require.Equal(t, 0, querySingleInt(t, ctx, client,
+		"SELECT COUNT(*) FROM user_affiliate_ledger WHERE user_id IN ($1, $2)", inviter.ID, invitee.ID))
+}
+
 // TestAffiliateRepository_AccrueQuota_ReusesOuterTransaction guards the
 // cross-layer tx propagation invariant: when AccrueQuota is called with a ctx
 // that already carries a transaction (via dbent.NewTxContext), repo.withTx
@@ -144,7 +212,7 @@ func TestAffiliateRepository_AccrueQuota_ReusesOuterTransaction(t *testing.T) {
 	_, err = repo.EnsureUserAffiliate(txCtx, invitee.ID)
 	require.NoError(t, err)
 
-	bound, err := repo.BindInviter(txCtx, invitee.ID, inviter.ID)
+	bound, err := repo.BindInviter(txCtx, invitee.ID, inviter.ID, 0)
 	require.NoError(t, err)
 	require.True(t, bound, "invitee must bind to inviter")
 

@@ -714,8 +714,12 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 // GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
-	if codeType == RedeemTypeAffiliateBalance {
-		codes, total, err := s.listAffiliateBalanceHistory(ctx, userID, params)
+	if codeType == RedeemTypeAffiliateBalance || codeType == RedeemTypeAffiliateSignupReward {
+		action := "transfer"
+		if codeType == RedeemTypeAffiliateSignupReward {
+			action = "signup_reward"
+		}
+		codes, total, err := s.listAffiliateBalanceHistory(ctx, userID, params, action)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -806,7 +810,7 @@ func (s *adminServiceImpl) listAffiliateBalanceHistoryForMerge(ctx context.Conte
 	)
 	for page := 1; len(out) < needed; page++ {
 		params := pagination.PaginationParams{Page: page, PageSize: 1000}
-		codes, currentTotal, err := s.listAffiliateBalanceHistory(ctx, userID, params)
+		codes, currentTotal, err := s.listAffiliateBalanceHistory(ctx, userID, params, "")
 		if err != nil {
 			return nil, 0, err
 		}
@@ -822,21 +826,22 @@ func (s *adminServiceImpl) listAffiliateBalanceHistoryForMerge(ctx context.Conte
 	return out, total, nil
 }
 
-func (s *adminServiceImpl) listAffiliateBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, error) {
+func (s *adminServiceImpl) listAffiliateBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams, action string) ([]RedeemCode, int64, error) {
 	if s == nil || s.entClient == nil || userID <= 0 {
 		return nil, 0, nil
 	}
 
 	rows, err := s.entClient.QueryContext(ctx, `
 SELECT id,
+       action,
        amount::double precision,
        created_at
 FROM user_affiliate_ledger
 WHERE user_id = $1
-  AND action = 'transfer'
+  AND action IN ('transfer', 'signup_reward') AND ($2 = '' OR action = $2)
 ORDER BY created_at DESC, id DESC
-OFFSET $2
-LIMIT $3`, userID, params.Offset(), params.Limit())
+OFFSET $3
+LIMIT $4`, userID, action, params.Offset(), params.Limit())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -845,17 +850,22 @@ LIMIT $3`, userID, params.Offset(), params.Limit())
 	codes := make([]RedeemCode, 0, params.Limit())
 	for rows.Next() {
 		var id int64
+		var ledgerAction string
 		var amount float64
 		var createdAt time.Time
-		if err := rows.Scan(&id, &amount, &createdAt); err != nil {
+		if err := rows.Scan(&id, &ledgerAction, &amount, &createdAt); err != nil {
 			return nil, 0, err
+		}
+		codeType := RedeemTypeAffiliateBalance
+		if ledgerAction == "signup_reward" {
+			codeType = RedeemTypeAffiliateSignupReward
 		}
 		usedBy := userID
 		usedAt := createdAt
 		codes = append(codes, RedeemCode{
 			ID:        -id,
 			Code:      fmt.Sprintf("AFF-%d", id),
-			Type:      RedeemTypeAffiliateBalance,
+			Type:      codeType,
 			Value:     amount,
 			Status:    StatusUsed,
 			UsedBy:    &usedBy,
@@ -867,19 +877,19 @@ LIMIT $3`, userID, params.Offset(), params.Limit())
 		return nil, 0, err
 	}
 
-	total, err := countAffiliateBalanceHistory(ctx, s.entClient, userID)
+	total, err := countAffiliateBalanceHistory(ctx, s.entClient, userID, action)
 	if err != nil {
 		return nil, 0, err
 	}
 	return codes, total, nil
 }
 
-func countAffiliateBalanceHistory(ctx context.Context, client *dbent.Client, userID int64) (int64, error) {
+func countAffiliateBalanceHistory(ctx context.Context, client *dbent.Client, userID int64, action string) (int64, error) {
 	rows, err := client.QueryContext(ctx, `
 SELECT COUNT(*)
 FROM user_affiliate_ledger
 WHERE user_id = $1
-  AND action = 'transfer'`, userID)
+  AND action IN ('transfer', 'signup_reward') AND ($2 = '' OR action = $2)`, userID, action)
 	if err != nil {
 		return 0, err
 	}

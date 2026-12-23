@@ -729,6 +729,7 @@ export default {
   affiliate: {
     title: '邀请返利',
     description: '邀请新用户注册，并将返利额度转入账户余额',
+    signupReward: '每邀请一位新用户成功注册，你和对方的账户余额各增加 {amount}。',
     yourCode: '我的邀请码',
     inviteLink: '邀请链接',
     copyCode: '复制邀请码',
